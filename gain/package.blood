@@ -1,0 +1,6 @@
+Package {
+    name: "gain"
+    version: "0.1.0"
+    entry: "gain.main"
+    ffi: Ffi { symbols: ["pulse_gain"] }
+}
