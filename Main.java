@@ -7,13 +7,27 @@ import android.graphics.drawable.*;
 import android.view.*;
 import android.widget.*;
 import java.util.Locale;
+import android.media.AudioManager;
 
 public class Main extends Activity {
     static final int BG=0xff0d121a, FG=0xfff6f8ff, DIM=0xffafbed0, MINT=0xff71f5c4, PANEL=0xff202c39;
     LinearLayout body;
     TextView digits,status,db;
     TextView[] chips=new TextView[4];
-    TextView action,play;
+    TextView action,mode,volume;
+    AudioManager audio;
+    SeekBar media;
+    boolean requested;
+    final Runnable poll=new Runnable(){
+        public void run(){
+            int v=audio.getStreamVolume(3);
+            media.setMax(audio.getStreamMaxVolume(3));
+            if(!media.isPressed())media.setProgress(v);
+            volume.setText("Media volume    "+v+" / "+media.getMax());
+            if(Engine.live!=null)status.setText(Engine.live.state());
+            body.postDelayed(this,700);
+        }
+    };
     SeekBar bar;
     View meter;
     int level=100;
@@ -34,29 +48,37 @@ public class Main extends Activity {
         level=p;
         Engine e=Engine.live;
         if(e!=null)e.apply(p);
-        else show();
+        else if(p>100){
+            startForegroundService(new Intent(this,Engine.class).putExtra("level",p));
+            permissions();
+        }
+        show();
+    }
+    boolean dynamics(){
+        return getSharedPreferences("settings",0).getBoolean("dynamics",Build.VERSION.SDK_INT>=28);
     }
     void show(){
         Engine e=Engine.live;
-        boolean file=e!=null && e.player!=null;
         level=e==null?level:e.level;
         digits.setText(level+"%");
-        db.setText(String.format(Locale.US,"+%.2f dB",Engine.gain(level)/100f));
+        db.setText(String.format(Locale.US,"Target  +%.2f dB",Engine.gain(level)/100f));
         bar.setProgress(level-100);meter.invalidate();
         for(int j=0;j<4;j++)style(chips[j],level==125+j*25?MINT:PANEL,level==125+j*25?BG:FG);
-        status.setText(e==null?(Engine.error.isEmpty()?"Boost off":Engine.error):file?"Local audio":level==100?"Device media  ·  No gain":"Device media  ·  Boost on");
-        action.setText(e==null?"Enable device boost":"Stop & reset");
+        status.setText(e==null?(audio.isMusicActive()?"Media playing · Boost off":"Boost off"):e.state());
+        action.setText(e==null?"Show notification controls":"Stop & reset boost");
+        mode.setText(dynamics()?"Mode: Dynamics   ⇄":"Mode: Loudness   ⇄");
         style(action,e==null?MINT:0xff364554,e==null?BG:FG);
-        play.setVisibility(file?View.VISIBLE:View.GONE);
-        if(file)play.setText(!e.ready?"Loading…":e.player.isPlaying()?"Pause":"Play");
     }
     void permissions(){
-        if(Build.VERSION.SDK_INT>=33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=0)
+        if(!requested && Build.VERSION.SDK_INT>=33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=0){
+            requested=true;
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},2);
+        }
     }
     protected void onCreate(Bundle b){
         super.onCreate(b);
         setVolumeControlStream(3);
+        audio=getSystemService(AudioManager.class);
         ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(BG);scroll.setFillViewport(true);
         scroll.setOnApplyWindowInsetsListener((v,i)->{v.setPadding(0,i.getSystemWindowInsetTop(),0,i.getSystemWindowInsetBottom());return i;});
         getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
@@ -77,8 +99,8 @@ public class Main extends Activity {
                 }
             }
         };
-        body.addView(meter,-1,d(78));
-        digits=label("",66,FG,87);digits.setTypeface(Typeface.create("sans-serif-medium",0));
+        body.addView(meter,-1,d(48));
+        digits=label("",54,FG,68);digits.setTypeface(Typeface.create("sans-serif-medium",0));
         db=label("",17,MINT,29);
         bar=new SeekBar(this);bar.setMax(100);bar.setContentDescription("Extra gain percent");
         bar.setProgressTintList(android.content.res.ColorStateList.valueOf(MINT));
@@ -96,24 +118,45 @@ public class Main extends Activity {
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-1,1);lp.setMargins(d(3),0,d(3),0);row.addView(t,lp);
             t.setOnClickListener(v->select(p));
         }
-        label("Start with low volume. High levels can damage hearing or distort sound.",13,DIM,66);
+        label("Lower media volume first. High levels can damage hearing.",13,DIM,52);
+        volume=label("",15,FG,26);
+        media=new SeekBar(this);
+        media.setContentDescription("Phone media volume");
+        media.setEnabled(!audio.isVolumeFixed());
+        media.setProgressTintList(android.content.res.ColorStateList.valueOf(MINT));
+        media.setThumbTintList(android.content.res.ColorStateList.valueOf(MINT));
+        body.addView(media,-1,d(46));
+        media.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onProgressChanged(SeekBar s,int v,boolean user){
+                if(user){
+                    try{audio.setStreamVolume(3,v,0);}catch(SecurityException ignored){}
+                    volume.setText("Media volume    "+audio.getStreamVolume(3)+" / "+media.getMax());
+                }
+            }
+            public void onStartTrackingTouch(SeekBar s){}
+            public void onStopTrackingTouch(SeekBar s){}
+        });
         action=button("");action.setOnClickListener(v->{
             if(Engine.live!=null){level=100;stopService(new Intent(this,Engine.class));}
-            else{startForegroundService(new Intent(this,Engine.class).putExtra("level",level));permissions();}
+            else{startForegroundService(new Intent(this,Engine.class).putExtra("level",100));permissions();}
         });
         label("",1,FG,10);
-        play=button("Play");((LinearLayout.LayoutParams)play.getLayoutParams()).bottomMargin=d(10);play.setOnClickListener(v->{if(Engine.live!=null)Engine.live.toggle();});
-        TextView file=button("Open audio file");file.setOnClickListener(v->startActivityForResult(
-            new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*"),1));
-        label("Some apps bypass device boost. Open a file to boost it directly.",13,DIM,62);
+        mode=button("");
+        if(Build.VERSION.SDK_INT<28)mode.setVisibility(View.GONE);
+        mode.setOnClickListener(v->{
+            boolean next=!dynamics();
+            getSharedPreferences("settings",0).edit().putBoolean("dynamics",next).apply();
+            if(Engine.live!=null){Engine.live.dynamics=next;Engine.live.reconnect();}
+            show();
+        });
+        label("Drag the top slider to boost. If you hear no change, switch modes. Some outputs bypass both.",13,DIM,68);
         show();
     }
-    protected void onActivityResult(int r,int code,Intent data){
-        super.onActivityResult(r,code,data);
-        if(r==1 && code==RESULT_OK && data!=null && data.getData()!=null){
-            level=100;startForegroundService(new Intent(this,Engine.class).setData(data.getData()).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));permissions();
-        }
+    protected void onStart(){
+        super.onStart();
+        Engine.changed=()->{if(Engine.live==null)level=100;show();};
+        if(Engine.live==null)level=100;
+        show();poll.run();
     }
-    protected void onStart(){super.onStart();Engine.changed=()->{if(Engine.live==null)level=100;show();};if(Engine.live==null)level=100;show();}
-    protected void onStop(){Engine.changed=null;super.onStop();}
+    protected void onStop(){body.removeCallbacks(poll);Engine.changed=null;super.onStop();}
 }
